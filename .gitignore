@@ -1,0 +1,15 @@
+# Token do bot: segredo, nunca versionar
+.env
+
+# Ambiente virtual (recriado com: pip install -r requirements.txt)
+.venv/
+
+# Caches gerados pelo Python e pelo mypy
+__pycache__/
+.mypy_cache/
+
+# Arquivos gravados pelo bot enquanto roda (progresso das limpezas, IDs de
+# usuários e servidores, quem está online agora) e os temporários da gravação
+estado.json
+status.json
+*.tmp
