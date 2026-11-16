@@ -1,20 +1,3 @@
-# Bot de limpeza de mensagens
-
-Bot de Discord que apaga as mensagens de quem usa o comando, no servidor todo ou em um canal específico.
-
-- **Qualquer membro pode usar, mas cada pessoa só apaga as próprias mensagens.** Ninguém consegue apagar mensagens de outra pessoa.
-- **O progresso fica salvo.** Se o bot cair, a limpeza continua de onde parou.
-- **Há dois modos.** O rápido usa a busca do Discord. O completo lê todo o histórico.
-- **O `/limpar_status` mostra o andamento e o tempo estimado** para terminar.
-
-Este guia tem três partes:
-
-1. [**Instalação**](#parte-1-instalação): para quem vai hospedar o bot. Faça uma vez só.
-2. [**Como usar**](#parte-2-como-usar): para os membros do servidor.
-3. [**Manutenção**](#parte-3-manutenção): para manter o bot no ar e resolver problemas.
-
----
-
 ## Parte 1: Instalação
 
 Leva uns 10 minutos. Você precisa de:
