@@ -53,13 +53,11 @@ def main():
         extra = extras.get(key, {})
         nome = extra.get("usuario") or job.get("user_nome") or "(nome desconhecido)"
         servidor = extra.get("servidor") or job.get("guild_nome") or f"servidor {job['guild_id']}"
-        modo = "rápido" if job.get("modo") == "busca" else "completo"
-        linha = (f"  - {nome} ({job['user_id']}) em {servidor} · modo {modo} · "
-                 f"{job['total']} apagadas")
+        linha = f"  - {nome} ({job['user_id']}) em {servidor} · {job['total']} apagadas"
         if online and extra.get("rodando"):
             eta = extra.get("tempo_estimado")
             if eta:
-                linha += f" · falta {eta}" + (" (aprox.)" if modo == "completo" else "")
+                linha += f" · falta {eta}"
             else:
                 linha += " · calculando tempo"
             rodando.append(linha)

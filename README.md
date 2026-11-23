@@ -22,7 +22,7 @@ Ou baixe o ZIP do repositório, extraia e abra um terminal dentro da pasta extra
 1. Acesse o [Discord Developer Portal](https://discord.com/developers/applications) e clique em **New Application**. O nome que você escolher é o nome do bot.
 2. No menu da esquerda, abra **Bot** e:
    - clique em **Reset Token** e **copie o token**. Ele só aparece uma vez e funciona como a senha do bot. Não mostre para ninguém;
-   - desça até **Privileged Gateway Intents**, ligue **Message Content Intent** e clique em **Save Changes**. Sem isso, o modo rápido do `/limpar` não funciona. Para bots em 100 servidores ou mais, o Discord precisa aprovar essa opção.
+   - desça até **Privileged Gateway Intents**, ligue **Message Content Intent** e clique em **Save Changes**. Sem isso, o `/limpar` não funciona. Para bots em 100 servidores ou mais, o Discord precisa aprovar essa opção.
 3. No menu da esquerda, abra **OAuth2 → URL Generator** e marque:
    - em **Scopes**: `bot` e `applications.commands`;
    - em **Bot Permissions**: **View Channels**, **Read Message History** e **Manage Messages**.
@@ -99,18 +99,18 @@ Todas são opcionais. Para ver as opções, depois de escolher `/limpar` aperte 
 
 | Opção | O que faz |
 |---|---|
-| **canal** | Limpa só esse canal. Se ficar vazio, limpa o servidor todo. |
-| **modo** | **rápido** (padrão): usa a busca do Discord, como o filtro "de:" do aplicativo, e vai direto nas suas mensagens. Sem um canal escolhido, também encontra mensagens em tópicos e fóruns.<br>**completo**: lê o histórico inteiro de cada canal de texto. É mais lento, mas não depende da busca. Não inclui tópicos nem fóruns. |
-| **limite** | Só no modo completo: quantas mensagens recentes analisar em cada canal (de 1 a 100.000). |
+| **canal** | Limpa só esse canal. Se ficar vazio, limpa o servidor todo, incluindo tópicos e fóruns. |
+
+A limpeza usa a busca do Discord, como o filtro "de:" do aplicativo. Ela apaga tudo que você escreveu e também as respostas de bots aos comandos de barra que você usou: quando você usa, por exemplo, o `/skip` de um bot de música, a resposta aparece no servidor como "*você* usou /skip" e também é apagada. Respostas a comandos de outras pessoas não são tocadas.
 
 Exemplos:
 
 ```
-/limpar                              → tudo, no servidor todo (modo rápido)
-/limpar canal:#geral                 → só no #geral
-/limpar modo:completo                → lê todo o histórico de cada canal
-/limpar modo:completo limite:5000    → só as últimas 5.000 mensagens de cada canal
+/limpar                → tudo, no servidor todo
+/limpar canal:#geral   → só no #geral
 ```
+
+A busca do Discord pode deixar passar algumas mensagens. Se sobrar alguma, rode `/limpar` de novo.
 ---
 
 ## Parte 3: Manutenção
