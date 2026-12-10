@@ -90,7 +90,7 @@ Qualquer membro do servidor pode usar. **Cada comando só age sobre as mensagens
 |---|---|
 | `/limpar` | Começa a apagar as suas mensagens. |
 | `/limpar_status` | Mostra quantas já foram apagadas, até que data já apagou e o tempo estimado para terminar. |
-| `/limpar_retomar` | Continua a sua limpeza se ela estiver pausada. |
+| `/limpar_retomar` | Continua a sua limpeza se ela estiver pausada. Normalmente não é preciso: quando o bot é ligado de novo, as limpezas interrompidas continuam sozinhas de onde pararam e o aviso de conclusão chega por DM. |
 | `/limpar_cancelar` | Para a sua limpeza. O que já foi apagado continua apagado. |
 
 ### Opções do `/limpar`

@@ -240,19 +240,20 @@ class PurgeBot(discord.Client):
 
     async def on_ready(self):
         print(f"Logado como {self.user} ({self.user.id})")
-        # on_ready pode disparar de novo em reconexões; só registra uma vez.
-        # Limpezas interrompidas NÃO são retomadas sozinhas e ninguém é avisado:
-        # elas aparecem como pausadas no /limpar_status até alguém usar
-        # /limpar_retomar (ou /limpar_cancelar).
+        # on_ready pode disparar de novo em reconexões; só retoma uma vez.
+        # Limpezas que estavam salvas (o bot caiu ou foi fechado no meio)
+        # continuam sozinhas do checkpoint. Como não há comando para responder,
+        # o aviso de conclusão vai por DM para quem pediu.
         if not self._resumed:
             self._resumed = True
-            for job in self.state.jobs.values():
+            for key, job in list(self.state.jobs.items()):
                 guild = self.get_guild(job["guild_id"])
                 nome = guild.name if guild else job["guild_id"]
                 print(
-                    f"Limpeza pausada em '{nome}': usuário {job['user_id']}, "
-                    f"{job['total']} apagadas."
+                    f"Retomando limpeza em '{nome}': usuário {job['user_id']}, "
+                    f"{job['total']} já apagadas."
                 )
+                self.start_job(key)
 
     def is_running(self, key: str) -> bool:
         task = self.tasks.get(key)
@@ -511,8 +512,7 @@ async def limpar(interaction: discord.Interaction, canal: Optional[discord.TextC
     await interaction.response.send_message(
         f"Comecei a procurar e apagar as suas mensagens {onde}, incluindo as respostas "
         "de bots aos comandos que você usou. Aviso quando terminar. Se o bot cair, a "
-        "limpeza fica pausada: confira com `/limpar_status` e use `/limpar_retomar` "
-        "para continuar de onde parou.",
+        "limpeza continua sozinha de onde parou quando ele voltar.",
         ephemeral=True,
     )
     bot.state.jobs[key] = {

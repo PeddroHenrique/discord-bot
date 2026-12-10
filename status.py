@@ -70,7 +70,7 @@ def main():
     print(f"Pausadas ({len(pausadas)}):")
     print("\n".join(pausadas) if pausadas else "  nenhuma")
     if pausadas:
-        print("\n  (pausadas só voltam quando a própria pessoa usa /limpar_retomar)")
+        print("\n  (pausadas voltam sozinhas quando o bot é ligado de novo)")
 
 
 if __name__ == "__main__":
