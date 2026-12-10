@@ -1,10 +1,12 @@
 import asyncio
 import hashlib
 import json
+import logging
 import os
+import sys
 import time
 from collections import deque
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
@@ -27,10 +29,22 @@ STATUS_INTERVAL = 5.0
 BULK_MAX_AGE = timedelta(days=14) - timedelta(minutes=5)
 
 # Exclusões individuais (mensagens com 14+ dias) em voo ao mesmo tempo, no bot
-# INTEIRO (somando todas as limpezas). O Discord tem um limite escondido para
-# apagar mensagens antigas que não aparece nos cabeçalhos; mandar várias em
-# paralelo só gera uma enxurrada de erros 429.
-EXCLUSOES_SIMULTANEAS = 1
+# INTEIRO (somando todas as limpezas). Quem controla a VELOCIDADE é o Ritmo
+# (abaixo); estas vagas só deixam algumas requisições sobrepostas, para que a
+# demora de ida e volta de cada uma não segure o ritmo abaixo do alvo.
+EXCLUSOES_SIMULTANEAS = 3
+
+# Ritmo das exclusões individuais (segundos entre o início de uma e da próxima).
+# 0.2 s = 5 por segundo, o limite que o Discord informa nos cabeçalhos. O
+# Discord também tem um limite escondido (não aparece nos cabeçalhos) para
+# apagar mensagens antigas: quando ele responde 429, o intervalo dobra; depois
+# de RITMO_SUCESSOS exclusões seguidas sem 429, ele volta a acelerar 10%, mas
+# sem passar de 90% da velocidade em que o último 429 aconteceu (esse "piso"
+# vale por RITMO_PISO_DURACAO segundos e depois volta a testar os 5/s).
+RITMO_INTERVALO_MIN = 0.2
+RITMO_INTERVALO_MAX = 5.0
+RITMO_SUCESSOS = 25
+RITMO_PISO_DURACAO = 600.0
 
 # Se o Discord continuar respondendo 429 mesmo depois das 5 tentativas do
 # discord.py, esperamos e tentamos de novo (em vez de desistir).
@@ -45,6 +59,81 @@ SAVE_INTERVAL = 5.0
 # e só é mostrada depois de pelo menos MEDICAO_MINIMA segundos de dados.
 JANELA_VELOCIDADE = 600.0
 MEDICAO_MINIMA = 30.0
+
+
+class Ritmo:
+    """Espaça as exclusões individuais e se adapta aos 429 do Discord.
+
+    Em vez de mandar o mais rápido possível e deixar o Discord frear com 429
+    (cada 429 também conta para o limite de 10.000 requisições inválidas em
+    10 min, que leva a bloqueio temporário), o bot só começa uma exclusão
+    quando chega a vez dela, e ajusta o intervalo pelo que o Discord responde.
+    """
+
+    def __init__(self):
+        self.intervalo = RITMO_INTERVALO_MIN
+        self.piso = RITMO_INTERVALO_MIN
+        self.ultimo_429 = 0.0
+        self.sucessos = 0
+        self._proxima = 0.0
+        self._lock = asyncio.Lock()
+
+    def por_segundo(self) -> float:
+        return 1 / self.intervalo
+
+    async def aguardar_vez(self):
+        async with self._lock:
+            agora = time.monotonic()
+            if self._proxima > agora:
+                await asyncio.sleep(self._proxima - agora)
+                agora = self._proxima
+            self._proxima = agora + self.intervalo
+
+    def sucesso(self):
+        self.sucessos += 1
+        if self.sucessos < RITMO_SUCESSOS:
+            return
+        self.sucessos = 0
+        if time.monotonic() - self.ultimo_429 > RITMO_PISO_DURACAO:
+            self.piso = RITMO_INTERVALO_MIN
+        self.intervalo = min(self.intervalo, max(self.piso, self.intervalo * 0.9))
+
+    def recebeu_429(self, retry_after: float):
+        agora = time.monotonic()
+        self.sucessos = 0
+        # As exclusões em voo junto costumam levar 429 juntas: conta uma só vez.
+        if agora - self.ultimo_429 >= max(1.0, retry_after):
+            self.piso = min(RITMO_INTERVALO_MAX, max(self.piso, self.intervalo / 0.9))
+            self.intervalo = min(RITMO_INTERVALO_MAX, max(self.piso, self.intervalo * 2))
+            print(f"Discord pediu para ir mais devagar ao apagar; ritmo ajustado para "
+                  f"{self.por_segundo():.1f} exclusões/s.")
+        self.ultimo_429 = agora
+        # Ninguém começa uma nova exclusão antes do Discord liberar.
+        self._proxima = max(self._proxima, agora + retry_after)
+
+
+class FiltroRateLimit(logging.Filter):
+    """O discord.py espera e repete sozinho quando recebe 429, só registrando um
+    aviso. Este filtro pega esses avisos das exclusões de mensagem (DELETE
+    .../messages/...), avisa o Ritmo e esconde o aviso repetido do discord.py
+    (o Ritmo já imprime uma linha própria quando muda a velocidade)."""
+
+    def __init__(self, ritmo: Ritmo):
+        super().__init__()
+        self.ritmo = ritmo
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if (isinstance(record.msg, str)
+                and record.msg.startswith("We are being rate limited")
+                and isinstance(args, tuple) and len(args) >= 3
+                and args[0] == "DELETE" and "/messages/" in str(args[1])):
+            try:
+                self.ritmo.recebeu_429(float(args[2]))
+            except (TypeError, ValueError):
+                return True
+            return False
+        return True
 
 
 class Velocidade:
@@ -105,14 +194,22 @@ class State:
             # O modo completo foi removido: limpezas pausadas nele recomeçam pela
             # busca, nos canais que ainda faltavam.
             if job.pop("modo", "busca") != "busca":
-                job["busca"] = {"before": None}
+                job["busca"] = {}
             for velho in ("progress", "limit", "before", "scanned"):
                 job.pop(velho, None)
-            busca = job.setdefault("busca", {"before": None})
+            busca = job.setdefault("busca", {})
             # Versão anterior tinha uma 2ª fase só para bots, com checkpoint
-            # próprio; a busca por autor já cobre isso, então recomeça do topo.
+            # próprio; a busca por autor já cobre isso, então recomeça.
             if busca.pop("fase", "usuario") != "usuario":
-                busca["before"] = None
+                busca.pop("before", None)
+            # Versões anteriores buscavam da mais nova para a mais antiga e
+            # salvavam "before": tudo mais novo que ele já foi apagado. Agora a
+            # busca vai da mais antiga para a mais nova, e esse ponto vira o
+            # limite de cima ("ate"), para não repassar o que já foi feito.
+            if "before" in busca:
+                busca["ate"] = busca.pop("before")
+            busca.setdefault("after", None)
+            busca.setdefault("ate", None)
             job.setdefault("total_bots", 0)
 
     def save(self, force: bool = True):
@@ -178,6 +275,13 @@ class PurgeBot(discord.Client):
         self.tasks: dict[str, asyncio.Task] = {}
         # Vagas de exclusão individual, compartilhadas pelo bot inteiro
         self.delete_slots = asyncio.Semaphore(EXCLUSOES_SIMULTANEAS)
+        # Ritmo das exclusões individuais, ajustado pelos 429 do discord.py
+        self.ritmo = Ritmo()
+        # Para imprimir cada mensagem apagada: id -> resumo, e horários das
+        # últimas exclusões (velocidade dos últimos 10 s)
+        self.resumos: dict[int, str] = {}
+        self.apagadas_recentes: deque[float] = deque()
+        logging.getLogger("discord.http").addFilter(FiltroRateLimit(self.ritmo))
         # Progresso em memória: job -> info (ver search_job)
         self.live_busca: dict[str, dict] = {}
         self._resumed = False
@@ -298,10 +402,12 @@ class PurgeBot(discord.Client):
         de bots aos comandos de barra que ela usou (as que aparecem como
         "fulano usou /skip"), igual ao "de:" do aplicativo.
 
-        Os resultados vêm da mais nova para a mais antiga, 25 por vez. Depois de
-        processar uma página, a próxima busca pede só mensagens mais antigas que
-        a última vista (max_id), então mensagens apagadas que o índice ainda não
-        esqueceu não voltam a aparecer. Esse max_id é o checkpoint salvo.
+        Os resultados vêm da mais ANTIGA para a mais nova (sort_order=asc), 25
+        por vez. Depois de processar uma página, a próxima busca pede só
+        mensagens mais novas que a última vista (min_id), então mensagens
+        apagadas que o índice ainda não esqueceu não voltam a aparecer. Esse
+        min_id ("after") é o checkpoint salvo. "ate" (max_id) só existe em
+        limpezas migradas de versões antigas, que iam de trás para frente.
         """
         alvo = str(job["user_id"])
         prog = job["busca"]
@@ -310,10 +416,13 @@ class PurgeBot(discord.Client):
         com_erro: set[int] = set()  # canais/tópicos onde apagar falhou
 
         while key in self.state.jobs:
-            params = [("author_id", alvo), ("include_nsfw", "true"), ("limit", "25")]
+            params = [("author_id", alvo), ("include_nsfw", "true"), ("limit", "25"),
+                      ("sort_by", "timestamp"), ("sort_order", "asc")]
             params += [("channel_id", str(c)) for c in job["channels"]]
-            if prog["before"]:
-                params.append(("max_id", str(prog["before"])))
+            if prog["after"]:
+                params.append(("min_id", str(prog["after"])))
+            if prog["ate"]:
+                params.append(("max_id", str(prog["ate"])))
             try:
                 data = await self.buscar(guild.id, params)
             except discord.Forbidden:
@@ -336,10 +445,16 @@ class PurgeBot(discord.Client):
                 if eh_do_alvo(m, alvo):
                     msg_id = int(m["id"])
                     por_canal.setdefault(int(m["channel_id"]), []).append(msg_id)
+                    self.resumos[msg_id] = resumir(m)
                     if m["author"]["id"] != alvo:
                         de_bot.add(msg_id)
 
-            job["total"] += await self.apagar_por_canal(por_canal, job, com_erro)
+            try:
+                job["total"] += await self.apagar_por_canal(por_canal, job, com_erro)
+            finally:
+                for ids in por_canal.values():  # descarta as que não foram impressas
+                    for i in ids:
+                        self.resumos.pop(i, None)
             # aproximado: conta as respostas de bots dos canais que não falharam
             job["total_bots"] += sum(
                 1 for ch_id, ids in por_canal.items() if ch_id not in com_erro
@@ -351,7 +466,7 @@ class PurgeBot(discord.Client):
 
             if key not in self.state.jobs:  # cancelado no meio
                 return
-            prog["before"] = min(int(m["id"]) for m in msgs)
+            prog["after"] = max(int(m["id"]) for m in msgs)
             self.state.save(force=False)
 
     async def apagar_por_canal(self, por_canal: dict[int, list[int]], job: dict,
@@ -393,11 +508,29 @@ class PurgeBot(discord.Client):
 
     # ---------- exclusão ----------
 
+    def mostrar_apagada(self, ch_id: int, msg_id: int, em_lote: bool):
+        """Imprime no terminal a mensagem que acabou de ser apagada, com a hora
+        (em milissegundos) e quantas foram apagadas nos últimos 10 s, para
+        acompanhar a velocidade."""
+        agora = time.monotonic()
+        self.apagadas_recentes.append(agora)
+        while agora - self.apagadas_recentes[0] > 10:
+            self.apagadas_recentes.popleft()
+        por_seg = len(self.apagadas_recentes) / 10
+        canal = self.get_channel(ch_id)
+        onde = f"#{canal.name}" if canal is not None and hasattr(canal, "name") else str(ch_id)
+        tipo = "lote" if em_lote else "uma "
+        resumo = self.resumos.pop(msg_id, f"id {msg_id}")
+        print(f"[{datetime.now():%H:%M:%S.%f}"[:-3] + f"] {por_seg:4.1f}/s · {tipo} · "
+              f"{onde} · {resumo}")
+
     async def bulk_delete_ids(self, ch_id: int, ids: list[int]) -> int:
         if len(ids) == 1:  # o bulk delete exige de 2 a 100 mensagens
             return await self.delete_ids(ch_id, ids)
         try:
             await com_retry(lambda: self.http.delete_messages(ch_id, ids))
+            for i in ids:
+                self.mostrar_apagada(ch_id, i, em_lote=True)
             return len(ids)
         except discord.Forbidden:
             raise
@@ -407,16 +540,21 @@ class PurgeBot(discord.Client):
             return await self.delete_ids(ch_id, ids)
 
     async def delete_ids(self, ch_id: int, ids: list[int]) -> int:
-        """Apaga uma a uma. As vagas (delete_slots) são do bot inteiro, porque o
-        limite do Discord para apagar mensagens antigas não é só por canal."""
+        """Apaga uma a uma, no ritmo do self.ritmo. Vagas e ritmo são do bot
+        inteiro, porque o limite do Discord para apagar mensagens antigas não é
+        só por canal."""
 
         async def uma(msg_id: int) -> int:
             async with self.delete_slots:
+                await self.ritmo.aguardar_vez()
                 try:
                     await com_retry(lambda: self.http.delete_message(ch_id, msg_id))
+                    self.mostrar_apagada(ch_id, msg_id, em_lote=False)
                     return 1
                 except discord.NotFound:
                     return 0  # já tinha sido apagada
+                finally:
+                    self.ritmo.sucesso()
 
         resultados = await asyncio.gather(*(uma(i) for i in ids), return_exceptions=True)
         for r in resultados:
@@ -453,6 +591,21 @@ class PurgeBot(discord.Client):
 
 
 bot = PurgeBot()
+
+
+def resumir(m: dict) -> str:
+    """Data, autor e começo do texto de uma mensagem da busca, numa linha."""
+    data = discord.utils.snowflake_time(int(m["id"])).astimezone()
+    texto = m.get("content") or ""
+    if not texto and m.get("embeds"):  # respostas de bots costumam vir em embed
+        e = m["embeds"][0]
+        texto = e.get("description") or e.get("title") or "[embed]"
+    if not texto and m.get("attachments"):
+        texto = f"[anexo: {m['attachments'][0].get('filename', '?')}]"
+    texto = " ".join(texto.split()) or "[sem texto]"
+    if len(texto) > 80:
+        texto = texto[:77] + "..."
+    return f"{data:%d/%m/%Y %H:%M} · {m['author'].get('username', '?')}: {texto}"
 
 
 def job_key(guild_id: int, user_id: int) -> str:
@@ -523,7 +676,7 @@ async def limpar(interaction: discord.Interaction, canal: Optional[discord.TextC
         "guild_nome": interaction.guild.name,     # só para o status.py
         # filtro da busca (vazio = servidor todo, com tópicos e fóruns)
         "channels": [canal.id] if canal else [],
-        "busca": {"before": None},  # checkpoint
+        "busca": {"after": None, "ate": None},  # checkpoint (ver search_job)
         "total": 0,
         "total_bots": 0,
         "skipped": [],
@@ -567,10 +720,10 @@ async def limpar_status(interaction: discord.Interaction):
     linhas = [f"**{j['total']} apagadas** · {situacao}"]
     if j.get("total_bots"):
         linhas.append(f"{j['total_bots']} delas eram respostas de bots a comandos seus")
-    before = j["busca"]["before"]
+    after = j["busca"]["after"]
     linhas.append(
-        f"apagado até {discord.utils.snowflake_time(before):%d/%m/%Y}"
-        if before else "apagando as mais recentes"
+        f"já apagou das mais antigas até {discord.utils.snowflake_time(after):%d/%m/%Y}"
+        if after else "começando pelas mais antigas"
     )
     info = bot.live_busca.get(key) if rodando else None
     if info:
@@ -619,4 +772,6 @@ async def on_error(interaction: discord.Interaction, error: app_commands.AppComm
 
 
 if __name__ == "__main__":
+    # Mensagens com emoji ou acentos não podem derrubar o print no terminal do Windows
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     bot.run(TOKEN)
